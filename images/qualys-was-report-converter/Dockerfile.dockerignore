@@ -1,0 +1,4 @@
+# Only the dependency lists go into the sandbox image; the repo is copied in per task.
+*
+!requirements.txt
+!requirements-dev.txt

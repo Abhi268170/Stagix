@@ -1,0 +1,103 @@
+# The stagix platform for phase 0: one machine, four services.
+#
+# Secrets are mounted from ~/.config/stagix/, never stored in this repo. Each
+# service gets only the files it needs.
+name: stagix
+
+services:
+  postgres:
+    image: postgres:17
+    env_file: ${HOME}/.config/stagix/postgres.env
+    ports:
+      - "127.0.0.1:54329:5432"   # localhost only; used by tests and migrations run from the host
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [services]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  orchestrator:
+    build: .
+    command: sh -c "alembic upgrade head && uvicorn stagix.orchestrator.app:app --host 0.0.0.0 --port 8700"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      WORKER_ENABLED: "true"
+    volumes:
+      # The orchestrator starts and removes sandbox containers through the host's Docker.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - taskdata:/data
+      - ${HOME}/.config/stagix/postgres.env:/config/postgres.env:ro
+      - ${HOME}/.config/stagix/internal.env:/config/internal.env:ro
+      - ${HOME}/.config/stagix/task-token-private.pem:/config/task-token-private.pem:ro
+      - ${HOME}/.config/stagix/github-app.env:/config/github-app.env:ro
+      - ${HOME}/.config/stagix/github-app.pem:/config/github-app.pem:ro
+      - ${HOME}/.config/stagix/session.env:/config/session.env:ro
+    ports:
+      - "127.0.0.1:8700:8700"    # API and web UI, localhost only
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8700/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks: [services]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  llm-gateway:
+    build: .
+    command: uvicorn stagix.llm_gateway.app:app --factory --host 0.0.0.0 --port 8701
+    user: "1000:1000"
+    environment:
+      ORCHESTRATOR_URL: http://orchestrator:8700
+    volumes:
+      - ${HOME}/.config/stagix/llm-gateway.env:/config/llm-gateway.env:ro
+      - ${HOME}/.config/stagix/internal.env:/config/internal.env:ro
+      - ${HOME}/.config/stagix/task-token-public.pem:/config/task-token-public.pem:ro
+    # The two gateways are the only services on the sandbox network.
+    networks: [services, sandbox]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8701/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  mcp-gateway:
+    build: .
+    command: uvicorn stagix.mcp_gateway.app:app --factory --host 0.0.0.0 --port 8702
+    user: "1000:1000"
+    environment:
+      ORCHESTRATOR_URL: http://orchestrator:8700
+    volumes:
+      - ${HOME}/.config/stagix/mcp-gateway.env:/config/mcp-gateway.env:ro
+      - ${HOME}/.config/stagix/internal.env:/config/internal.env:ro
+      - ${HOME}/.config/stagix/task-token-public.pem:/config/task-token-public.pem:ro
+    networks: [services, sandbox]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8702/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+networks:
+  services: {}
+  # Sandboxes attach here. It has no route out; the two gateways are the only other members.
+  sandbox:
+    name: stagix-sandbox
+    internal: true
+    driver_opts:
+      # No address for the host on this network, so sandboxes cannot reach
+      # services running on the machine itself.
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+volumes:
+  pgdata:
+  taskdata:
