@@ -4,63 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>stagix</title>
+  <link rel="preload" href="/static/vendor/plus-jakarta-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="#/">stagix</a>
-    <div class="who" id="who" hidden>
-      <img id="avatar" alt="" width="24" height="24" hidden>
-      <span id="login"></span>
-      <button type="button" class="link" id="signout">Sign out</button>
-    </div>
-  </header>
-
-  <main id="main">
-    <section id="signin" class="card narrow" hidden>
-      <h1>Sign in to stagix</h1>
-      <p>Hand a task to a coding agent and get a draft pull request back. Sign in with the GitHub account that has write access to the repository.</p>
-      <a class="button" href="/auth/github/login">Sign in with GitHub</a>
-    </section>
-
-    <section id="list" hidden>
-      <form id="new-task" class="card">
-        <h2>New task</h2>
-        <div class="row">
-          <label>Repository
-            <select name="repo" required></select>
-          </label>
-          <label>Issue number <span class="hint">optional</span>
-            <input name="issue_number" type="number" min="1" inputmode="numeric">
-          </label>
-          <label>Model
-            <select name="model"></select>
-          </label>
-        </div>
-        <label>Request <span class="hint">leave empty to use the issue's text</span>
-          <textarea name="request" rows="4" placeholder="What should the agent do?"></textarea>
-        </label>
-        <div class="actions">
-          <button type="submit" class="button">Start task</button>
-          <span class="error" id="form-error" role="alert"></span>
-        </div>
-      </form>
-
-      <h2>Tasks</h2>
-      <p class="empty" id="no-tasks" hidden>No tasks yet. Start one above.</p>
-      <div class="table-wrap">
-        <table id="tasks" hidden>
-          <thead>
-            <tr><th>Status</th><th>Task</th><th>Requested by</th><th>Started</th><th class="num">Duration</th><th class="num">Cost</th><th>Pull request</th></tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section id="detail" hidden></section>
-  </main>
-
-  <script src="/static/app.js" defer></script>
+  <div id="app">
+    <noscript><p style="padding:2rem">Sign in with GitHub to use stagix. This page needs JavaScript.</p></noscript>
+  </div>
+  <script type="module" src="/static/js/app.js"></script>
 </body>
 </html>

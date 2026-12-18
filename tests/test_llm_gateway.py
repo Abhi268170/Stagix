@@ -2,6 +2,7 @@
 import json
 import time
 import uuid
+from decimal import Decimal
 
 import httpx2 as httpx
 import pytest
@@ -69,13 +70,14 @@ class FakeOrchestrator:
     def __init__(self):
         self.active = True
         self.tokens_used = 0
+        self.cost_used = Decimal(0)
         self.down = False
         self.reports = []
 
     async def task_state(self, task_id):
         if self.down:
             raise ConnectionError("orchestrator is down")
-        return TaskState(active=self.active, tokens_used=self.tokens_used)
+        return TaskState(active=self.active, tokens_used=self.tokens_used, cost_used=self.cost_used)
 
     async def report_usage(self, report):
         self.reports.append(report)
@@ -104,9 +106,9 @@ def gateway(tmp_path):
     provider, orchestrator = FakeProvider(), FakeOrchestrator()
     app = create_app(settings, link=orchestrator, upstream_transport=httpx.MockTransport(provider))
 
-    def token(max_tokens=1_000_000, ttl_seconds=60, task_id=None):
+    def token(max_tokens=1_000_000, ttl_seconds=60, task_id=None, **claims):
         return issue_task_token(
-            task_id or uuid.uuid4(), max_tokens=max_tokens, ttl_seconds=ttl_seconds, private_key=private
+            task_id or uuid.uuid4(), max_tokens=max_tokens, ttl_seconds=ttl_seconds, private_key=private, **claims
         )
 
     with TestClient(app) as client:
@@ -285,3 +287,34 @@ def test_provider_errors_pass_through_and_are_not_counted(gateway):
     assert response.status_code == 429
     assert response.headers["retry-after"] == "7"
     assert orchestrator.reports == []
+
+
+def test_task_is_stopped_once_its_money_is_used(gateway):
+    client, provider, _, token = gateway
+    task_token = token(max_cost_usd=Decimal("0.002"))  # one call costs 0.0026
+
+    assert ask(client, task_token).status_code == 200
+    refused = ask(client, task_token)
+
+    assert refused.status_code == 403
+    assert len(provider.requests) == 1
+
+
+def test_money_spent_before_a_gateway_restart_still_counts(gateway):
+    client, provider, orchestrator, token = gateway
+    orchestrator.cost_used = Decimal("5")
+
+    assert ask(client, token(max_cost_usd=Decimal("5"))).status_code == 403
+    assert provider.requests == []
+
+
+def test_a_task_may_use_only_the_models_it_was_given(gateway):
+    client, provider, _, token = gateway
+    task_token = token(models=["claude-haiku-5-5"])
+
+    refused = ask(client, task_token)  # asks for claude-opus-5-5
+
+    assert refused.status_code == 403
+    assert "claude-haiku-5-5" in refused.json()["error"]["message"]
+    assert provider.requests == []
+    assert ask(client, task_token, model="claude-haiku-5-5").status_code == 200

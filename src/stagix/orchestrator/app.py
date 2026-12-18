@@ -18,6 +18,7 @@ from stagix.db import get_session
 from stagix.orchestrator.api import router as api_router
 from stagix.orchestrator.auth import router as auth_router
 from stagix.orchestrator.internal import router as internal_router
+from stagix.orchestrator.org_api import router as org_router
 from stagix.orchestrator.worker import run_worker
 
 STATIC = Path(__file__).parent / "static"
@@ -45,6 +46,7 @@ app.add_middleware(
 )
 app.include_router(internal_router)
 app.include_router(auth_router)
+app.include_router(org_router)
 app.include_router(api_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

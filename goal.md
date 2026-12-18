@@ -1,256 +1,379 @@
-# On-premise coding agent platform: plan and design
+# Stagix: a managed coding agent platform
 
-Dec 10, 2026 · @Abhijith
+Dec 11, 2026 · @Abhijith
+
+**Status:** the proof of concept is built and works on one machine. It has not been piloted with a team yet.
 
 ## Contents
 
 - [Summary](#summary)
-- [Goals](#goals)
-- [Non-goals (for now)](#non-goals-for-now)
+- [Why stagix](#why-stagix)
+- [What the proof of concept showed](#what-the-proof-of-concept-showed)
+- [What we learned](#what-we-learned)
 - [How it works](#how-it-works)
-- [Components](#components)
-- [Security model and threats](#security-model-and-threats)
-- [Decisions to make](#decisions-to-make)
-- [Rollout plan](#rollout-plan)
-- [Risks, success metrics and open questions](#risks-success-metrics-and-open-questions)
+- [Organisation model](#organisation-model)
+- [Security](#security)
+- [Decisions](#decisions)
+- [Known gaps](#known-gaps)
+- [Road to a pilot](#road-to-a-pilot)
+- [Risks, metrics and open questions](#risks-metrics-and-open-questions)
+- [Appendix: proof of concept record](#appendix-proof-of-concept-record)
 - [References](#references)
 
 ## Summary
 
-We will run a coding agent platform on our own infrastructure. Engineers hand it a task ("fix this bug", "add tests for this module"), and it returns a draft pull request for a human to review. Claude is the first model, through our existing API key. The platform must later support other inference providers and our internal tools without changing how agents run.
+Stagix is a place where a company runs AI coding agents on its own machines. An engineer hands it a task, such as "fix this bug" or "add tests for this module". An agent does the work in a sealed sandbox and returns a draft pull request. A person reviews it and decides whether to merge.
 
-The agent runs in an isolated sandbox that we host. It reaches models only through an LLM gateway and internal tools only through an MCP gateway. Sandboxes never hold real credentials.
+The reason to build it is control. When each engineer runs an agent on their own computer, the company cannot see what is spent, cannot set rules, and cannot say what code went where. Stagix puts every agent run behind one gateway, inside limits the organisation sets.
 
-## Goals
+The proof of concept does this end to end. Seven tasks from a real backlog each became a draft pull request in about a minute, for between 1 and 34 cents. The organisation structure, spending limits, tool controls and privacy rules are built and tested.
 
-- Engineers can delegate well-scoped tasks and get a reviewable draft PR back.
-- The agent's code runs in isolation on our infrastructure, with no general internet access.
-- One place to control model keys, providers, budgets and usage reporting.
-- One place to control which internal tools agents can use, with an audit trail.
-- Start on a single machine, then grow to a cluster without redesigning.
+What it has not shown yet is value. None of the seven pull requests has been merged or rejected, the test repo is small, and one person has played every role. That is what a pilot is for.
 
-## Non-goals (for now)
+## Why stagix
+
+A coding agent on each laptop makes every laptop an island: its own settings, its own keys, no shared record. Stagix replaces that with one managed setup. Four aims drive it.
+
+- **Control:** the organisation decides who can use which models, tools and repos.
+- **Cost:** spending is limited and visible at every level.
+- **Compliance:** every run is recorded, and code stays inside a sealed sandbox.
+- **A standard way of working:** everyone uses agents the same way, by the same rules.
+
+### Goals
+
+- Engineers can delegate well-scoped tasks and get a reviewable draft pull request back.
+- The agent's code runs in isolation on our infrastructure, with no internet access.
+- One gateway controls model keys, budgets and usage reporting.
+- One gateway controls which tools agents can use, with a record of every call.
+- Limits and permissions follow the shape of the organisation.
+- It starts on a single machine and can grow to a cluster without a redesign.
+
+### Non-goals
 
 - Merging without human review.
-- Self-hosting the model itself. Code is still sent to the inference provider (see [Decisions to make](#decisions-to-make)).
-- Replacing developers' interactive tools such as Claude Code in the IDE.
+- Hosting the model ourselves. Code is still sent to the model provider.
+- Replacing the coding tools engineers use in their own editors.
+- Covering all AI use in the company. The gateway and the limits cover stagix tasks only.
+
+## What the proof of concept showed
+
+### What was built
+
+- A web interface: Overview, Tasks, Projects, Spend, Requests and Organisation.
+- An orchestrator that queues tasks, starts sandboxes, enforces limits and opens draft pull requests.
+- A sandbox per task that can reach only two gateways.
+- An LLM gateway that holds the real model key, and an MCP gateway in front of outside tools.
+- The organisation model: business units, projects, members, limits handed down, and requests for more.
+- Stagix's own sign-in, by invite.
+- Three ways to give the agent a task: type it, point to a GitHub issue, or upload a document.
+
+### Results
+
+| Measure | Result |
+|---------|--------|
+| Tasks that ended as a draft pull request | 7, from 7 different issues on the test repo |
+| Time per task | 48 to 96 seconds |
+| Cost per task on Claude Opus 5.5 (5 tasks) | $0.21 to $0.34 |
+| Cost per task on Claude Sonnet 5.5 (2 tasks) | $0.06 to $0.09 |
+| Cost per task on Claude Haiku 5.5 (1 task) | $0.01 |
+| Total model spend, including all checks | About $2.10 |
+| Share of tokens served from the provider's cache | 81% |
+| Automated tests | 122, all passing |
+| Live checks on the running platform | Isolation, limits, crash recovery, copy-back, the organisation rules and the full flow all pass |
+
+One of the seven was checked by hand: its changes were applied to a fresh copy of the repo and the tests went from 3 to 5 passing. The other six have not been reviewed.
+
+### What it did not show
+
+- **Value.** No agent pull request has been merged or rejected yet, so the merge rate and the reviewer's time are unknown. Three issues from the backlog have not been run.
+- **Variety.** One repo, about 2,200 lines of Python, with tasks written for the test. Larger and messier codebases will behave differently.
+- **Real roles.** One person held every role. The rules were tested with made-up people, not a real team.
+- **Scale.** At most two tasks ran at once, on one workstation.
+- **Model quality.** Cheaper models cost far less per task, but whether their pull requests are as good was not compared.
+
+## What we learned
+
+**1. Getting a repo ready is most of the work of onboarding it.** The test repo had no tests, no sample input, no backlog and no instructions for an agent. Its real inputs are scan reports that must not be committed or sent to a provider, so a made-up sample had to be generated. It then needed a sandbox image with its dependencies and a browser inside, which is 2 GB. *What it means:* every new repo needs a checklist (tests, safe sample data, agent instructions, an image), and building the image has to become a tool, not hand work.
+
+**2. Given tests and a browser, the agent checks its own work.** On the parser fix it undid its change to confirm the new tests failed without it. On the upload changes it started the app and drove the page in a browser. *What it means:* the quality of a repo's environment sets the quality of its pull requests. Pick pilot repos with fast, reliable tests.
+
+**3. Tasks at this size are quick and cheap, and the model choice decides the cost.** The same kind of task cost about 25 cents, 7 cents or 1 cent depending on the model. Most tokens came from the provider's cache, because the agent resends its context on every step. *What it means:* the default model should be a per-project choice, made after comparing the quality of results, which has not been done yet.
+
+**4. "No internet" is not the same as "no way out".** A sandbox on a network with no route out could still reach services on the host machine through the network's own address. This was found by probing from inside a sandbox and fixed by removing the host's address from that network. *What it means:* isolation is proved by testing from inside, and that test is kept as a repeatable check.
+
+**5. A signed token per task keeps the gateways simple and strict.** The token names the task, the money set aside for it, and the models and tools it may use. The gateways can check a token but cannot create one, hold no database, and ask the orchestrator only whether the task is still running. This kept working across restarts.
+
+**6. Limits belong in money, not tokens.** The first limit was a token count. It meant little, because cached tokens cost a fraction of new ones. Limits are now amounts of money, and each task sets its share aside when it starts. *One flaw remains:* the check runs before each model call, so a task can overshoot by the cost of one call. A task with $0.068 set aside ended at $0.083.
+
+**7. Everything that comes back from a sandbox must be treated as hostile, and that is practical to do.** Planted git hooks, git settings and links to host files had no effect, because the host's own repository never enters the sandbox and returning files pass through a filter. The same applies to text: the agent kept adding a signature line to its summary despite being told not to, so the platform now removes it. *What it means:* a rule that matters is enforced by the platform, never left to the agent's instructions.
+
+**8. Agents that start from the same point collide.** Seven pull requests were all cut from the same version of the code. Several touch the same files, so once one is merged the others need updating, and a reviewer has no way to send comments back to the agent. *What it means:* revising a pull request and bringing it up to date must exist before a pilot can measure a merge rate fairly.
+
+**9. Sign-in must not depend on where the code is hosted.** Signing in with GitHub was convenient at first and doubled as a check on repo access. It broke down for an organisation: projects on other hosts, managers who never touch a repo, and people who leave. Stagix now has its own accounts by invite, and the company directory can replace the password step later.
+
+**10. An organisation is not a tidy tree.** People work on several projects and across business units. Trying to work out cost from where a person sits does not add up. The model that works is one chain, organisation → business unit → project → member, where a project is owned and paid for by one business unit and its members can come from anywhere.
+
+**11. One rule covers both money and tools: a level can only narrow what it was given.** Limits are handed down and cannot exceed what the level above gave. Allowed models and tools are inherited and can only be switched off further down. Anything more is a request to the level above. This was easy to explain and easy to enforce.
+
+**12. Seeing the numbers and seeing the work are different rights.** Cost rolls up the chain to whoever is responsible for it. The transcript and the code stay with the person who ran the task and the Project Manager. Even a task's title can give away what a client's work is about, so people higher up do not see it.
+
+**13. Where a request comes from should be a plug, not a feature.** A typed request, a GitHub issue and an uploaded document all become the same thing inside stagix. Adding the document source needed no change to how tasks run, which is the evidence that a board such as Azure DevOps or Jira can be added the same way.
+
+**14. A developer workstation is enough to prove the idea and not enough to run it.** Disk was the tight resource. A restart of the orchestrator loses the transcript of a running task. The orchestrator needs control of Docker, which is as good as full control of the machine. The sandbox is a plain container beside other projects and credentials.
 
 ## How it works
 
 Every task gets a fresh, sealed sandbox. The agent inside can reach only two gateways, and the gateways add the real credentials on the way out.
 
-> **Figure: platform architecture · 8 parts** (diagram not included in the source text)
+> **Figure: platform architecture** (diagram not included in the source text)
 >
 > The sandbox is the only place agent-chosen code runs; everything that touches credentials sits outside it.
 
 ### One task, end to end
 
-1. An engineer submits a task: repo, request, optional model.
-2. The orchestrator checks the engineer may use that repo, then queues the task.
-3. It clones the repo with the bot app's credentials and copies it into a new sandbox.
-4. It gives the sandbox a short-lived task token, valid only for this task and only through the gateways.
-5. The agent loop runs: model calls go through the LLM gateway, internal tool calls through the MCP gateway.
-6. The agent edits code and runs tests until it is done or hits its turn, time or token limit.
-7. The orchestrator copies the changed files back safely, commits them and opens a draft PR.
-8. The sandbox is destroyed and the token expires. The transcript, diff, usage and cost are kept.
-9. A human reviews the PR and merges or rejects it.
+1. A member picks a project and repo, and gives the request: typed, from a GitHub issue, or as a document.
+2. The orchestrator checks they are on the project, that the model and tools are open to them, and that the task fits under every limit in the chain. It sets money aside for the task and queues it.
+3. It clones the repo on the host with a one-hour token for that repo only, and copies the files into a new sandbox.
+4. It gives the sandbox a signed task token. The token works only through the gateways, only for this task, and only for the model, tools and money chosen.
+5. The agent works: model calls go through the LLM gateway, outside tool calls through the MCP gateway.
+6. It edits code and runs tests until it is done or reaches its turn, time or money limit.
+7. The orchestrator copies the changed files back through a filter, commits them on the host and opens a draft pull request.
+8. The sandbox is destroyed and the token stops working. The transcript, changes, usage and cost are kept, and the unspent money is released.
+9. A person reviews the pull request and merges or rejects it.
 
-## Components
+### Components
 
-The platform has eleven parts. The first six are core. The rest decide whether it is safe and useful in practice.
+| Component | What it does | As built in the proof of concept | Still to do |
+|-----------|--------------|----------------------------------|-------------|
+| **Agent loop** | Runs the cycle of model and tools: read, edit, run, repeat. | The Claude Agent SDK inside the sandbox, guided by the repo's `CLAUDE.md`. | Try models from other providers. |
+| **Sandbox** | The sealed place where the agent's commands run. | One Docker container per task: not root, no special permissions, read-only system files, memory-backed scratch space with size caps. | Stronger isolation (gVisor or a small virtual machine). |
+| **Orchestrator** | Accepts tasks, starts sandboxes, enforces limits, collects results. | One service with a queue, two tasks at once, cleanup on every exit and after a crash. | Live progress, cancel, more than one copy running. |
+| **Git** | Gets code in and changes out as a draft pull request. | A GitHub App with one-hour tokens for one repo. All git work happens on the host. | Other git hosts; revising an open pull request. |
+| **LLM gateway** | The only route from a sandbox to a model. | Holds the real key, accepts only task tokens, records usage and cost, stops a task at its money limit. | Other providers; an exact stop at the limit. |
+| **MCP gateway** | The only route from a sandbox to outside tools. | Context7 behind a token check, a tool allowlist and a call log. | Internal company tools; a firewall around its own outbound calls. |
+| **Network** | Limits what a sandbox can reach. | The two gateways and nothing else: no internet, no database, no host. | A package registry route, if repos need one. |
+| **Repo environments** | Lets the agent build and test a repo. | One image per repo, built by hand, with dependencies and a browser baked in. | A tool that builds the image from the repo. |
+| **Records** | What happened and what it cost. | Transcript, changes, usage and estimated cost per task, in Postgres and on disk. | Export to company monitoring; a record of admin changes. |
+| **Web interface** | How people use and manage it. | Six sections, with pages for each role. | Deleting and archiving; email for invites. |
 
-| # | Component | What it does | Key design points |
-|---|-----------|--------------|-------------------|
-| 1 | **Agent loop (harness)** | Runs the model ↔ tools cycle: read files, edit, run commands, repeat until done. | Use the Claude Agent SDK rather than writing our own. Cap turns and wall-clock time. Each repo gets a `CLAUDE.md` saying how to build and test it. |
-| 2 | **Sandbox** | The isolated machine where the agent's commands run. | One fresh sandbox per task, destroyed afterwards. Non-root, no Linux capabilities, read-only root filesystem, CPU/memory/process limits. gVisor or a microVM for untrusted code. Prebuilt images and a warm pool for fast starts. |
-| 3 | **Orchestrator** | Accepts tasks, starts sandboxes, tracks state, collects results. | Queue and concurrency limits (global and per team). Timeouts and cancel. Every exit path destroys the sandbox. Recovers cleanly after a crash. |
-| 4 | **Git integration** | Gets code in and changes out as a draft PR. | A GitHub App (or GitLab equivalent) with short-lived, per-repo tokens. Clone and push from the orchestrator, not the sandbox. Never run host-side git in a folder the agent could edit. |
-| 5 | **LLM gateway** | Proxy between sandboxes and model providers. | Holds the real API keys. Accepts only per-task tokens. Routes by model name, streams responses, counts tokens, enforces budgets, logs usage. Other providers through LiteLLM or Anthropic-compatible endpoints. |
-| 6 | **MCP gateway** | One endpoint in front of our internal tool servers. | Checks the task token, adds upstream credentials itself, allowlists tools per server, logs every call. |
-| 7 | **Network egress control** | Limits what sandboxes can reach. | Default: only the two gateways, the git host and internal package mirrors. Enforced by firewall or network policy plus an allowlist proxy. |
-| 8 | **Secrets and identity** | Decides who the agent acts as. | Short-lived, narrowly-scoped credentials per task. Nothing long-lived inside a sandbox. Secret scanning on allowed repos. |
-| 9 | **Repo environments** | Lets the agent build and test each repo. | Per-repo images or devcontainers, service containers (databases, caches), and cached dependencies. Usually the biggest source of early failures. |
-| 10 | **Observability and cost** | Records what happened and what it cost. | Full transcript, diff, token usage, cost and outcome per task. OpenTelemetry export to our existing monitoring. Prompt caching to control cost. |
-| 11 | **Entry points and review** | How engineers start tasks and approve results. | Start with one entry point (CLI, Slack command or issue label). Draft PRs only, branch protection and required review on agent PRs. |
+## Organisation model
 
-## Security model and threats
+### Structure
 
-We assume the agent will sometimes be manipulated, and design so that a manipulated agent can do little damage. The agent reads repo files, issue text, tool results and sometimes web pages. Any of these can contain instructions aimed at it.
+- The chain is **organisation → business unit → project → member**.
+- A project is owned by one business unit, which pays for it. Its members can come from any business unit.
+- A project has one or more repos. A repo belongs to one project only.
+- A member has a designation, such as tester or DevOps, set per project. It is a label and controls nothing.
 
-| Threat | Example | Main defences |
-|--------|---------|---------------|
-| **Prompt injection** | A README or issue tells the agent to send secrets somewhere. | No internet, no long-lived secrets in the sandbox, read-only tools by default, human review of every PR. |
-| **Data exfiltration through allowed channels** | Secrets hidden in a PR description, a git push, a package upload or DNS lookups. | Treat every allowed destination as an outbound channel. Scan PR content, block uploads to mirrors, restrict DNS. |
-| **Sandbox escape** | A kernel exploit from inside a plain container. | gVisor or microVM isolation, non-root, no capabilities, patched hosts. |
-| **Host-side tooling tricked** | Planted git hooks or git config, or symlinks to host files, abused when the host collects results. | Host never runs git in a sandbox-writable folder. Copy back only regular files, folders and links; never follow links. |
-| **Credential leakage** | A token appears in logs, transcripts or PR text. | Per-task tokens that expire after the task. Redaction in logs. Real keys only in the gateways. |
-| **Runaway cost or loops** | An agent repeats failing steps for hours. | Turn limits, time limits and per-task token budgets in the gateway. |
-| **Over-privileged tools** | The agent uses a write tool it never needed. | Per-server tool allowlists in the MCP gateway; start read-only. |
+### Money
 
-> **Note:** The inference provider still receives the code the agent works on. The proof of concept accepts this on the existing API terms. The organisation adds zero data retention to the contract before rollout, and a client repo is used only after that client has consented.
+- There is one gateway and one pot. The organisation holds the pot.
+- Limits are handed down the chain: organisation to business unit, business unit to project, project to member.
+- A level cannot hand out more than it was given, and cannot drop below what it has already handed out.
+- The organisation and business units are limited per month. A project is either monthly or a fixed total, chosen when it is created. A member's limit is the same kind as their project's.
+- A task sets money aside when it starts, up to $2, and is stopped if it reaches that amount. What it does not spend is released when it ends.
+- The cost of a task counts against its member, project, business unit and organisation at once.
+- When any level has nothing left, new tasks are refused, and the message says who to ask.
+- A fixed-total project is not carved out of its business unit's monthly limit. Its spending is checked against that limit as it happens.
 
-## Decisions to make
+### Roles
 
-Fifteen decisions shape the build. Decisions 2, 3 and 4 block the pilot, decision 13 blocks the first client repo, and decision 1 is deferred to rollout. "Decided" means settled on Dec 10 for the proof of concept and pilot. "Proposed" is a recommendation that nobody has confirmed yet.
+| Role | What they do | What they see |
+|------|--------------|---------------|
+| **Organisation admin** | Holds the pot. Creates business units and sets their limits. Keeps the list of models and tools. Resets passwords. | Numbers for everything |
+| **Business unit head** | Creates projects in the unit, names their Project Managers and sets their limits. | Numbers for the unit |
+| **Project Manager** | Adds members and sets their limits. Connects repos. Manages the project's models and tools. | Every task on the project, with its content |
+| **Member** | Starts tasks. Chooses their own tools and usual model from what is open to them. | Their own tasks |
 
-| # | Decision | Options | Recommendation | Status |
-|---|----------|---------|----------------|--------|
-| 1 | **Data sent to the model provider** | API with standard terms; API with zero data retention; self-hosted model | Existing API key on its current terms for the proof of concept. The organisation adds zero data retention to the contract before rollout. A client's consent must state the terms in force when it is given | Deferred to rollout |
-| 2 | **Sandbox isolation level** | Plain containers; gVisor; Kata Containers or Firecracker microVMs | gVisor before the first client repo and from the pilot onward; plain containers only for the proof of concept on internal repos | Proposed |
-| 3 | **Who the agent acts as** | One service account; one bot identity per project; acting as the requesting user (OAuth token exchange) | One bot identity per project, so credentials for different clients never mix; plan per-user identity for MCP tools later | Proposed |
-| 4 | **Git identity and PR flow** | Personal token; bot user; GitHub App / GitLab app | A git-provider interface in the orchestrator, because the host varies by project. GitHub App with short-lived per-repo tokens first; GitLab and others added as projects need them. Draft PRs only | Decided: GitHub first |
-| 5 | **Agent harness** | Claude Agent SDK; open-source harness (e.g. OpenHands); build our own | Claude Agent SDK | Proposed |
-| 6 | **Where sandboxes run at scale** | Docker on VMs; Kubernetes with Agent Sandbox; self-hosted E2B (Firecracker) | Proof of concept and pilot: one machine that we run ourselves, with Docker. Production: the organisation's Kubernetes with Agent Sandbox, run by the existing cluster team. Keep the sandbox driver behind an interface so the move needs no redesign | Decided for the pilot; handover open |
-| 7 | **Network policy** | Fully offline; package mirrors only; allowlist proxy; open internet | Sandboxes reach only the two gateways and package registries through an allowlist proxy. They do not reach the git host, because the orchestrator does all git work. MCP servers behind the gateway that need the internet (Context7) get their own list of named hosts | Proposed |
-| 8 | **Multi-provider approach** | Our gateway routes to Anthropic-compatible endpoints; LiteLLM behind our gateway; LiteLLM only | Our gateway for auth, budgets and logs, with LiteLLM behind it for non-Anthropic models. Provider and key are chosen per project, because a client may require its own provider account. Phase 0 wires up Anthropic only, with routing by model name already in place | Decided for phase 0; rest proposed |
-| 9 | **Which MCP servers and tools** | Internal tools, read-only first; internal tools, read and write; general servers only | No internal tools yet. An organisation-managed catalogue of general servers (Playwright, Context7), switched on per team and per member | Decided |
-| 10 | **First entry point** | CLI; Slack command; issue label; IDE; small web UI | A small web UI on top of an orchestrator HTTP API, so a CLI can follow at little cost | Decided |
-| 11 | **Budgets and cost controls** | Per task; per project; per team; per month | Token budget per task from day one; per-project budgets before the first client repo, so client costs are reported separately; team budgets before wider rollout | Proposed |
-| 12 | **Pilot scope** | Repos; teams; task types | Phase 0: one personal repo of the phase 0 owner. Pilot: internal repos plus client repos whose client has consented; up to 5 tasks at once; 2–3 repos with fast, reliable tests; bug fixes, tests, small refactors | Decided: scope and load; repos and teams open |
-| 13 | **Project model for client work** | No separation; one record per project; a separate deployment per client | One record per project holding its git host and credential, allowed models and provider, MCP servers, budget, and who may read its transcripts | Open |
-| 14 | **Where MCP servers run** | All behind the gateway; all inside the sandbox; split by kind | Split. Servers that act on the sandbox (Playwright driving the app under test) run inside it, under its network rules. Servers that call out (Context7) run behind the gateway | Decided for phase 0 |
-| 15 | **Sign-in for the web UI** | None, on a private network; GitHub sign-in; organisation SSO | GitHub sign-in for the proof of concept, which also answers whether the engineer may use the repo; organisation SSO at production | Decided for phase 0 |
+Nobody can raise their own limit or approve their own request. One person can hold different roles in different places.
 
-## Rollout plan
+### Models and tools
 
-We build in three phases, and each starts only after its gate is passed. Dates are set once decisions 2–4 are made.
+- The allowed list is inherited down the chain. Each level can switch items off for everything below it.
+- By default a member may use everything on their project's list. The Project Manager can switch items off for one person.
+- Members switch on what they want from what is open to them.
+- Anything else is a request. It goes to the highest level that has the item switched off. A Project Manager approves for the whole project or for one person.
 
-> **Figure: rollout · 3 phases, 2 gates** (diagram not included in the source text)
->
-> The proof of concept proves the flow; the pilot proves value; production adds scale and identity.
+### Requests
 
-### Phase 0 scope (proof of concept)
+A request for more money always goes one level up: a member asks the Project Manager, a Project Manager asks the business unit head, a head asks an organisation admin. The approver can only give what they still have spare.
 
-Phase 0 is the proof of concept. Its scope was locked on Dec 10. Anything not listed under "In scope" waits for the pilot.
+### Who sees what
 
-**In scope**
+- Numbers (who, which project, when, how long, how much) roll up the chain.
+- Content (the request, the transcript and the code changes) is visible only to the member who ran the task and to the Project Manager.
+- People above the Project Manager see numbers only, without the task's title, unless they are on the project.
+- Members of the same project do not see each other's tasks.
 
-| Part | What phase 0 builds |
-|------|---------------------|
-| **Repo** | [Qualys-WAS-Report-Converter](https://github.com/Abhi268170/Qualys-WAS-Report-Converter), a personal repo of the phase 0 owner. It is a small Flask app (about 2,200 lines) with an upload page, so Playwright has something to drive, and it needs no outside services. It has no tests yet; see "Repo preparation" below. No client repos. |
-| **Entry point** | A minimal web UI: submit a task, then see its status, transcript, cost and PR link. GitHub sign-in identifies the engineer and checks their access to the repo. |
-| **Orchestrator** | One process with an HTTP API, a queue and a concurrency limit. Turn, time and token limits per task. Every exit path destroys the sandbox, including a restart after a crash. |
-| **Sandbox** | One hardened Docker container per task: non-root, no capabilities, read-only root filesystem, CPU, memory and process limits. One prebuilt image for the repo, with its dependencies and a browser included. |
-| **Agent loop** | Claude Agent SDK inside the sandbox, guided by the repo's `CLAUDE.md`. |
-| **Git** | GitHub App with short-lived per-repo tokens. Clone and push on the host, safe copy-back, draft PR. |
-| **LLM gateway** | Anthropic only. Holds the real key, accepts per-task tokens, routes by model name, counts tokens, enforces the per-task budget and logs usage. |
-| **MCP** | Context7 behind a minimal MCP gateway (token check, tool allowlist, call log). Playwright inside the sandbox, able to reach only the app running there. Both are on for every task. |
-| **Network** | Sandboxes reach the two gateways and nothing else. The MCP gateway reaches Context7's host only. |
-| **Records** | Transcript, diff, token usage, cost and outcome per task, shown in the web UI. |
-| **Storage** | Postgres from phase 0, in a container on the machine with its data on a named volume, so the pilot and production need no database change. Task, usage and sign-in data live in Postgres; transcripts and diffs are files on disk. Only the orchestrator writes to the database: the gateways check task tokens by signature and report usage to the orchestrator. |
+### Sign-in
 
-**Out of scope until the pilot or later**
+- Stagix keeps its own accounts: a sign-in name and a password. GitHub is only a connection for repos.
+- People do not register themselves. Adding someone anywhere in the chain creates their account and gives the person who added them a one-time link to pass on. The new person opens it and chooses a password.
+- The first account on an empty system sets up the organisation and becomes its admin.
+- Passwords are stored only as salted hashes. An organisation admin can issue a new link when someone forgets theirs.
+- The company's Active Directory can replace the password step later without changing roles, projects or history.
 
-- Client repos, the project model (decision 13) and client consent.
-- gVisor or microVM isolation, Kubernetes and warm pools.
-- Other model providers and LiteLLM.
-- Other git hosts.
-- Internal MCP tools, and per-team or per-member MCP switches.
-- Package registry access from the sandbox.
-- Team and project budgets, organisation SSO and OpenTelemetry export.
-- Live transcript streaming, cancel and retry buttons, and a diff view in the web UI.
+### Where tasks come from
 
-**Settings (confirmed Dec 10)**
+Every input becomes the same thing inside stagix: a task request with a description, attached files, a project and a requester.
 
-- Dependencies are baked into the image. A task that needs a new dependency fails in phase 0.
-- Up to 2 tasks run at once in phase 0; the limit rises to 5 for the pilot.
-- 2 CPUs and 4 GB per sandbox with a browser. This is an estimate, to be measured once the image exists. The chosen machine (8 CPUs, 24 GB of memory with about 13 GB free in normal use, 40 GB of free disk) fits two sandboxes at that size. Disk is the tightest resource, so images and old task records need pruning.
-- Phase 0 runs 10 real tasks, and at least half must produce a PR the reviewer accepts with small edits or none.
+| Source | Status |
+|--------|--------|
+| Typed request | Built |
+| GitHub issue | Built |
+| Uploaded document (Markdown, text, PDF or Word, up to 5 MB) | Built |
+| Azure DevOps work item | Later; needs access to a board |
+| Jira ticket | Later; needs access |
+| Tasks started by a tag on a board, without a person | Later; sits on top of the sources |
 
-**Done when**
+## Security
 
-- [ ] An engineer signs in with GitHub, submits a task in the web UI and gets a draft PR, with no manual step in between. *Built and tested against a fake GitHub; not yet done by a person. Needs the app's callback URL set to `http://localhost:8700/auth/github/callback`.*
-- [ ] 10 real tasks from the repo's backlog have run, and at least half produced a PR the reviewer accepted with small edits or none. *3 of 10 run so far: issues #7, #5 and #11, as pull requests #12, #13 and #14. Acceptance is the reviewer's call.*
-- [x] One task has used Context7 and one has used Playwright against the app, and the gateway log shows the Context7 calls.
-- [x] From inside a sandbox there is no route to the internet and no real key in the environment, files or process list.
-- [x] A task token is rejected by both gateways after its task ends.
-- [x] A task that passes its turn, time or token limit is stopped and its sandbox is gone. *The token budget is checked before each model call, so a task can pass it by one call.*
-- [x] Killing the orchestrator mid-task leaves no sandbox running after it restarts.
-- [x] A symlink and a git hook planted in the sandbox have no effect on the host during copy-back.
-- [x] Transcript, diff, usage and cost are visible for every task. *Exception: a task cut off by an orchestrator restart keeps its usage and cost but loses its transcript and diff.*
+We assume the agent will sometimes be manipulated, and design so that a manipulated agent can do little damage. The agent reads repo files, issue text, documents and tool results. Any of these can contain instructions aimed at it.
 
-**Build status (Dec 10)**
+| Threat | Defence | How it was checked | Still open |
+|--------|---------|--------------------|------------|
+| **Instructions hidden in what the agent reads** | No internet, no real credentials in the sandbox, a person reviews every pull request. | A probe from inside a sandbox reached nothing but the two gateways. | Tools that write to company systems will need tighter rules. |
+| **Data leaving through an allowed channel** | Every allowed destination is treated as a way out. The only one is Context7, through a gateway that logs every call. | Tool calls and their arguments are recorded per task. | Context7 receives the agent's questions. Whether that is acceptable for client code is undecided. |
+| **Escape from the sandbox** | Not root, no special permissions, read-only system files, no host folders, no Docker access. | The settings were verified inside a running sandbox. | It is still a plain container. Stronger isolation is the first step before a pilot. |
+| **Tricking the host when results come back** | The host's repository never enters the sandbox. Files come back through a filter that drops git folders and never follows links. | Planted hooks, git settings and links to host files had no effect. | None known. |
+| **Credentials leaking** | The sandbox holds only its task token. Real keys stay in the gateways and the orchestrator. | The sandbox's settings, processes and files were searched for 32 real secret values; none were found. The token was refused by both gateways once its task ended. | Secrets sit in files on the machine; a pilot needs a proper secret store. |
+| **Runaway cost** | Limits on turns, time and money per task, and money limits at every level of the chain. | Each limit stopped a real task. | A task can overshoot by the cost of one model call. |
+| **Tools with more power than needed** | A per-task list of allowed tools, enforced by the gateway. | An automated test shows the gateway refusing a tool that is switched off for a task. In a live run, a switched-off tool was absent from the sandbox. | No internal tools are connected yet. |
 
-- [x] Skeleton: Postgres, migrations and the orchestrator API, run with `docker compose`.
-- [x] LLM gateway: per-task tokens signed by the orchestrator, routing by model name, usage and cost recorded, token budget enforced, tokens revoked when a task ends.
-- [x] Sandbox runner: a hardened container per task on a network that reaches only the gateway, the Agent SDK harness, safe copy-in and copy-back, limits, cleanup and restart recovery.
-- [x] Git: GitHub App token per repo, clone and push on the host, draft pull request. First result: pull request #12 for issue #7, in about 75 seconds for about $0.22.
-- [x] MCP gateway with Context7 behind a tool allowlist and a call log, and Playwright inside the sandbox.
-- [x] Web UI with GitHub sign-in at `http://localhost:8700`. Write access to the repo is checked for every task.
-- [x] The "Done when" checks, as a script: `uv run python checks/phase0_checks.py`. Seven pass; the first two need a person.
+> **Note:** the model provider still receives the code the agent works on. The proof of concept accepts this on the existing terms. The organisation adds zero data retention to the contract before rollout, and a client's repo is used only after that client has agreed.
 
-**Needed before the build starts**
+## Decisions
 
-- [x] Repo: Qualys-WAS-Report-Converter (see the table above).
-- [x] GitHub App: the repo is personal, so its owner creates the app on their own account and installs it on this one repo. No organisation owner is involved.
-- [x] Machine: the phase 0 owner's workstation (WSL2, Docker 28, cgroup v2, no gVisor installed).
-- [x] API key: a separate key for phase 0 with its own spend limit, created and checked against the API on Dec 10. It lives only in the LLM gateway's configuration. Secrets are kept in `~/.config/stagix/`, outside both repos.
+| # | Decision | Where it stands after the proof of concept |
+|---|----------|--------------------------------------------|
+| 1 | **Data sent to the model provider** | Deferred. Existing terms for now; zero data retention before rollout. |
+| 2 | **Sandbox isolation** | Open. The proof of concept used hardened plain containers. gVisor is proposed before any pilot. |
+| 3 | **Who the agent acts as** | One GitHub App for now. A separate identity per project is still proposed for client work, so credentials never mix. |
+| 4 | **Git and pull requests** | Confirmed: a GitHub App with short-lived tokens for one repo, draft pull requests only. Support for other hosts is not built. |
+| 5 | **Agent harness** | Confirmed: the Claude Agent SDK ran headless, offline and through the gateway. |
+| 6 | **Where sandboxes run** | One machine with Docker for now. The organisation's Kubernetes for production; the sandbox driver is one replaceable part. |
+| 7 | **Network policy** | Decided and tested: sandboxes reach the two gateways only. Dependencies are baked into the image. |
+| 8 | **Other model providers** | Not tested. The gateway routes by model name, with one provider wired up. |
+| 9 | **Tools for agents** | Decided: an organisation-managed list (Context7, Playwright), switchable at every level. |
+| 10 | **How tasks are started** | Decided: a web interface over an API. |
+| 11 | **Budgets** | Decided: money limits handed down the chain, with money set aside per task. |
+| 12 | **Pilot scope** | Open: which teams and repos. |
+| 13 | **Project model** | Decided: one deployment, one record per project, each owned by one business unit. |
+| 14 | **Where tool servers run** | Decided and working: tools that act on the sandbox run inside it; tools that call out sit behind the gateway. |
+| 15 | **Sign-in** | Changed: stagix's own accounts by invite, replacing GitHub sign-in. Active Directory later. |
+| 16 | **Where tasks come from** | Decided: each source is a plug. Three are built. |
+| 17 | **What the gateway covers** | Decided: stagix tasks only, not all AI use in the company. |
 
-**Repo preparation**
+## Known gaps
 
-The repo does not yet meet the "fast, reliable tests" condition, so these come before the first agent task.
+- **Isolation is a plain container.** Acceptable only while the repo and every task come from the owner.
+- **A task can overshoot its money** by the cost of one model call.
+- **A reviewer cannot send feedback to the agent,** and an open pull request cannot be brought up to date.
+- **Nothing is visible while a task runs,** and it cannot be cancelled.
+- **An orchestrator restart fails the running tasks** and loses their transcripts.
+- **Each repo's image is built by hand.**
+- **Nothing can be deleted or archived** from the interface except members and repos.
+- **Invite links are passed on by hand;** stagix sends no email.
+- **Changes to limits and switches are not logged** as a history of who changed what.
+- **One git host and one model provider.**
+- **The MCP gateway's outbound calls are limited by its settings,** not by a firewall.
+- **Costs are estimates** from token counts and a price table kept by hand.
+- **It runs on one workstation,** with secrets in files and the orchestrator in control of Docker.
 
-- [x] A synthetic sample Qualys WAS report. It is generated by `tests/make_sample_pdf.py` from made-up data and never stored, so `*.pdf` stays git-ignored.
-- [x] Smoke tests (`tests/test_smoke.py`) that run the sample through the parser, the DOCX generator and the upload flow.
-- [x] A `CLAUDE.md` saying how to install, run the app and run the tests.
-- [x] A sandbox image, `stagix-sandbox:qualys-was-report-converter` (1.5 GB), defined in `images/qualys-was-report-converter/`. Checked offline, non-root, with no capabilities and a read-only root filesystem: the tests pass and headless Chromium completes the upload flow. The agent harness is not in the image yet.
-- [x] Pull request #1 is merged, so the first three items are on `main`.
-- [x] The ten task issues are on GitHub as issues #2 to #11. Their source text is in `tasks/phase0/issues/`.
+## Road to a pilot
 
-**Risk accepted for phase 0**
+In order. Each step removes something that would make a pilot unsafe or its results unfair.
 
-The sandbox is a plain Docker container on a workstation that also holds other projects and credentials. A container escape would expose them. This is acceptable only because the repo and every task come from the phase 0 owner. Sandboxes get no host folders mounted and no Docker socket, and gVisor is installed before any code or task from someone else is run.
+1. **Finish the proof of concept's last check.** Review the seven open pull requests and run the three remaining issues. This gives the first merge rate.
+2. **Stronger sandbox isolation.** Required before anyone else's code or tasks run.
+3. **Revise and refresh a pull request.** Send review comments back to the agent, and bring an open pull request up to date with the main branch.
+4. **A tool to build a repo's sandbox image,** and a written checklist for onboarding a repo.
+5. **Live progress and cancel,** and keeping the transcript when the orchestrator restarts.
+6. **A second repo on a different stack,** to test whether repo preparation is the main cost.
+7. **A proper home:** a shared machine or cluster, a secret store, backups, and someone on call.
+8. **Company sign-in** through Active Directory, once an application can be registered.
+9. **A board as a source:** Azure DevOps or Jira, once access is granted.
 
-### Exit criteria
+Later, and not needed to start a pilot: other model providers, internal tools for the agent, rules for each stage of the work, and tasks that start from a board without a person.
 
-- **Proof of concept → pilot:** a real task runs end to end on one machine and produces a correct draft PR. Sandboxes have no internet and no real keys. Security has reviewed the design and agreed decisions 2–4. No client repo is used until decision 13 is settled and that client has consented. The full checklist is under [Phase 0 scope](#phase-0-scope-proof-of-concept).
-- **Pilot → production:** pilot teams have used it on real work for several weeks. Merge rate, reviewer time and cost per merged PR meet targets agreed before the pilot. No security incidents. The main environment failures are fixed or documented.
-- **Production:** runs on shared infrastructure with SSO, per-team budgets, monitoring and an on-call owner.
+### Gates
 
-## Risks, success metrics and open questions
+- **Proof of concept → pilot:** steps 1 to 5 are done. Security has reviewed the design and agreed the isolation level and the agent's identity. No client repo is used until its client has agreed.
+- **Pilot → production:** teams have used it on real work for several weeks. Merge rate, reviewer time and cost per merged pull request meet targets set before the pilot. No security incidents.
+- **Production:** shared infrastructure, company sign-in, monitoring and an owner.
 
-### Delivery risks
+## Risks, metrics and open questions
 
-- **Repo environments are harder than expected.** Agents fail because tests can't run, not because the model is weak. *Mitigation:* pick pilot repos with fast, reliable tests and invest in per-repo images early.
-- **Low-quality PRs erode trust.** *Mitigation:* narrow task types, draft PRs, and a feedback channel from reviewers.
-- **Cost grows faster than value.** *Mitigation:* per-task budgets, prompt caching, and cost per merged PR as a tracked metric.
-- **Other providers behave differently.** A model that works for chat can fail at tool use. *Mitigation:* evaluate each model on our own task set before offering it.
-- **Security sign-off stalls the pilot.** *Mitigation:* settle decisions 2–4 with Security first, and decision 13 before the first client repo.
+### Risks
 
-### Success metrics for the pilot
+- **Repo preparation costs more than the agent saves.** The proof of concept needed real work to make one small repo usable. *Mitigation:* start with repos that already have fast tests; build the image tool.
+- **Low-quality pull requests erode trust.** *Mitigation:* narrow task types, draft pull requests, and a way to send feedback back.
+- **Cost grows faster than value.** *Mitigation:* limits at every level, a cheaper default model where quality holds, and cost per merged pull request as the tracked number.
+- **People work around it.** The limits cover stagix only; anyone can still run an agent on their own machine. *Mitigation:* make stagix the easier path, and decide as a company whether local agents are allowed.
+- **Other providers behave differently.** *Mitigation:* test each model on our own tasks before offering it.
+- **Approval stalls.** *Mitigation:* show the working system and this document; agree isolation and data terms with Security first.
 
-- Share of agent PRs merged (with or without small edits).
-- Reviewer time per agent PR compared with a human PR of similar size.
-- Median task duration and cost per merged PR.
-- Share of tasks failing because of environment problems rather than the agent.
-- Security incidents or policy violations: target zero.
+### Metrics for a pilot
+
+- Share of agent pull requests merged, with or without small edits.
+- Reviewer time per agent pull request, against a human one of similar size.
+- Median task time, and cost per merged pull request, by model.
+- Share of tasks that fail because of the environment and not the agent.
+- Spend against limits at each level.
+- Security incidents: target zero.
 
 ### Open questions
 
-- [x] Zero data retention: out of scope for the proof of concept. The organisation adds it to the contract before rollout.
-- [x] Kubernetes: the organisation runs it and has people operating it. We run the proof of concept ourselves on one machine.
-- [x] Git host: varies by project (client work and product work). GitHub is built first, behind a git-provider interface.
-- [x] Internal tools: none can be connected yet. We start with general MCP servers (Playwright, Context7), managed by the organisation per team and per member.
-- [x] Peak load: up to 5 tasks at once in the pilot.
-- [ ] Which teams and repos volunteer for the pilot, and which client is asked first?
-- [ ] Client consent: who signs on the client side, and what must it state (provider, retention terms in force, which repos, whether PRs are marked as agent-written)?
-- [ ] Client-owned git hosts: does the client install our app in their organisation or issue us a credential, and can the orchestrator reach a host behind a client VPN?
-- [ ] Transcripts contain client code. Where are they stored, for how long, and who may read them?
-- [x] Playwright: in phase 0 it runs inside the sandbox and reaches only the app running there. Opening external sites would mean internet access, so that is revisited only if a pilot team needs it.
-- [ ] Context7 receives the agent's queries, so it is an outbound channel. Is that acceptable for client projects, and for which ones?
-- [ ] Package registries: phase 0 bakes dependencies into the image and gives sandboxes no registry access. For the pilot, do we have internal mirrors, or do we use an allowlist proxy to the public registries?
-- [ ] Does the Agent SDK work well enough with non-Claude models through the gateway? Test this before promising other providers "without changing how agents run".
-- [ ] When does the Kubernetes team get involved, and do they accept gVisor or Kata node pools on their clusters?
-- [ ] Hardware for 5 sandboxes at once. A browser in each sandbox pushes the need well above the floor of 1 CPU and 1 GB; a first estimate is 2 CPUs and 4 GB each, to be measured.
+- [ ] Which business units, projects and repos take part in a pilot?
+- [ ] Which model should be the default, once results are compared across models?
+- [ ] Does the company allow agents on personal machines alongside stagix?
+- [ ] Client consent: who signs on the client side, and what must it state?
+- [ ] Client-owned git hosts: does the client install our app or issue a credential, and can stagix reach a host behind a client's network?
+- [ ] Transcripts contain code. Where are they kept, for how long, and who may read them after a project ends?
+- [ ] Is Context7 acceptable for client projects, given that it receives the agent's questions?
+- [ ] Do repos need a package registry from inside the sandbox, or can dependencies always be baked in?
+- [ ] Does the Agent SDK work well enough with models from other providers?
+- [ ] Who runs stagix in production, and does the Kubernetes team accept sandbox workloads on their clusters?
+- [ ] How much machine does a pilot need? One sandbox with a browser was sized at 2 CPUs and 4 GB, but peak use was not measured.
+
+## Appendix: proof of concept record
+
+### Setup
+
+- **Machine:** one workstation (Windows with WSL2, 8 CPUs, 24 GB of memory), Docker 28.
+- **Services:** Postgres, the orchestrator, the LLM gateway and the MCP gateway, run with `docker compose`. The web interface is at `http://localhost:8700`.
+- **Secrets:** kept in `~/.config/stagix/`, outside the repo. Each service is given only the files it needs.
+- **Model key:** a separate key with its own spend limit.
+- **Test repo:** [Qualys-WAS-Report-Converter](https://github.com/Abhi268170/Qualys-WAS-Report-Converter), a small Flask app. It was given a generated sample report, smoke tests and a `CLAUDE.md` before the first task, and ten issues were written as its backlog.
+- **Organisation in use:** PITS, with the business unit CMS and the project "Qualys WAS Report Converter".
+
+### The first phase's checklist
+
+- [x] A person signs in, submits a task in the web interface and gets a draft pull request with no manual step.
+- [ ] Ten real tasks have run, and at least half produced a pull request the reviewer accepted. *Seven of ten run, as pull requests #12 to #18. None reviewed to a decision yet.*
+- [x] One task used Context7 and one used Playwright, and the gateway logged the Context7 calls.
+- [x] From inside a sandbox there is no route to the internet and no real key.
+- [x] A task token is refused by both gateways after its task ends.
+- [x] A task that passes its turn, time or money limit is stopped and its sandbox is removed.
+- [x] Killing the orchestrator mid-task leaves no sandbox running after it restarts.
+- [x] A link and a git hook planted in the sandbox have no effect on the host.
+- [x] Transcript, changes, usage and cost are visible for every task. *Exception: a task cut off by an orchestrator restart.*
+
+### Checks that can be rerun
+
+| Command | What it checks |
+|---------|----------------|
+| `uv run pytest` | 122 automated tests of the rules, the gateways and the interface's API. |
+| `uv run python checks/phase0_checks.py` | Isolation, token lifetime, limits, crash recovery and copy-back, on the running platform. |
+| `uv run python checks/org_runthrough.py` | The organisation model end to end with a temporary organisation. Runs only before an organisation exists. |
+| `uv run python tools/accounts.py` | Creates accounts or resets a password from the machine itself. |
 
 ## References
 
-- **Hosting the Agent SDK:** session patterns, resources, credential proxy, multi-tenant isolation.
+- **Hosting the Agent SDK:** session patterns, resources, credential proxy, isolation.
 - **Agent SDK secure deployment:** isolation options and network controls.
-- **Agent SDK MCP guide:** connecting agents to MCP servers.
-- **Hosting cookbook:** Docker and Kubernetes examples.
+- **Agent SDK MCP guide:** connecting agents to tool servers.
+- **Claude Code gateway protocol:** what a model gateway must accept and forward.
 - **Kubernetes Agent Sandbox:** sandbox resources on Kubernetes with gVisor or Kata.
 - **E2B open-source infrastructure:** self-hostable Firecracker sandboxes.
-- **Firecracker getting started:** microVM basics.
-- **FastMCP proxy and composition:** building an MCP gateway.
 - **OpenTelemetry for the Agent SDK:** exporting traces, metrics and logs.

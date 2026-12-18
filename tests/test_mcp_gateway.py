@@ -55,6 +55,7 @@ def gateway(tmp_path):
     task_id = uuid.uuid4()
     token = issue_task_token(task_id, max_tokens=1000, ttl_seconds=60, private_key=private)
     with TestClient(app) as client:
+        client.private_key = private
         yield client, server, orchestrator, token, task_id
 
 
@@ -137,3 +138,13 @@ def test_token_of_a_finished_or_revoked_task_is_refused(gateway):
 
     assert call(client, token).status_code == 401
     assert len(server.requests) == 1
+
+
+def test_a_task_may_use_only_the_tool_servers_switched_on_for_it(gateway):
+    client, server, _, _, _ = gateway
+    without = issue_task_token(uuid.uuid4(), max_tokens=1000, ttl_seconds=60, private_key=client.private_key, tool_servers=[])
+    with_docs = issue_task_token(uuid.uuid4(), max_tokens=1000, ttl_seconds=60, private_key=client.private_key, tool_servers=["docs"])
+
+    assert call(client, without).status_code == 403
+    assert server.requests == []
+    assert call(client, with_docs).status_code == 200

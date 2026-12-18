@@ -37,6 +37,7 @@ TOTAL_TOKENS = (
 class GatewayState(BaseModel):
     active: bool
     tokens_used: int
+    cost_used: Decimal = Decimal(0)
 
 
 class UsageIn(BaseModel):
@@ -56,8 +57,14 @@ async def gateway_state(task_id: uuid.UUID, session: Session) -> GatewayState:
     task = await session.get(Task, task_id)
     if task is None:
         return GatewayState(active=False, tokens_used=0)
-    used = await session.scalar(select(func.coalesce(func.sum(TOTAL_TOKENS), 0)).where(UsageEvent.task_id == task_id))
-    return GatewayState(active=task.status == TaskStatus.RUNNING, tokens_used=int(used))
+    used, cost = (
+        await session.execute(
+            select(func.coalesce(func.sum(TOTAL_TOKENS), 0), func.coalesce(func.sum(UsageEvent.cost_usd), 0)).where(
+                UsageEvent.task_id == task_id
+            )
+        )
+    ).one()
+    return GatewayState(active=task.status == TaskStatus.RUNNING, tokens_used=int(used), cost_used=Decimal(cost))
 
 
 @router.post("/usage", status_code=status.HTTP_204_NO_CONTENT)

@@ -20,7 +20,18 @@ WORKSPACE = Path("/workspace")
 OUT = TASK / "out"
 
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
-MCP_TOOLS = ["mcp__context7__*", "mcp__playwright__*"]
+TOOL_NOTES = {
+    "context7": "Context7 looks up current documentation for libraries and frameworks; use it when you are unsure how a library behaves in the version this project uses.",
+    "playwright": "Playwright drives a browser inside this sandbox; when a task changes what a user sees or does in the web app, start the app here and check the change in the browser at its local address. The browser cannot open sites on the internet.",
+}
+
+
+def enabled_tools() -> list[str]:
+    """The tool servers switched on for this task. Without the setting, all of them."""
+    setting = os.environ.get("STAGIX_TOOLS")
+    if setting is None:
+        return list(TOOL_NOTES)
+    return [name for name in setting.split(",") if name in TOOL_NOTES]
 
 
 def mcp_servers() -> dict:
@@ -30,14 +41,15 @@ def mcp_servers() -> dict:
     the task token. The Playwright browser runs here in the sandbox, so it can
     open only what the sandbox can reach: the app under test.
     """
-    servers = {
-        "playwright": {
+    servers = {}
+    wanted = enabled_tools()
+    if "playwright" in wanted:
+        servers["playwright"] = {
             "command": "playwright-mcp",
             "args": ["--headless", "--isolated", "--no-sandbox", "--browser", "chromium", "--output-dir", "/tmp/playwright"],
-        },
-    }
+        }
     gateway = os.environ.get("STAGIX_MCP_GATEWAY_URL")
-    if gateway:
+    if "context7" in wanted and gateway:
         servers["context7"] = {
             "type": "http",
             "url": f"{gateway}/mcp/context7",
@@ -45,14 +57,20 @@ def mcp_servers() -> dict:
         }
     return servers
 
+
+def instructions() -> str:
+    """The standing instructions, with a note on each extra tool that is switched on."""
+    notes = [TOOL_NOTES[name] for name in enabled_tools()]
+    tools = ("\n\nExtra tools are available. " + " ".join(notes)) if notes else ""
+    return INSTRUCTIONS.replace("{tools}", tools)
+
+
 INSTRUCTIONS = """\
 You are working unattended on a task from an engineer, in a sandbox that holds a copy of their repository at /workspace.
 
 Nobody can answer questions while you work, so when something is unclear, make the most reasonable choice and say which choice you made in your final message.
 
-The sandbox has no internet access and no package registry. The project's dependencies are already installed. If the task cannot be done without a new dependency, stop and explain that instead of working around it.
-
-Two extra sets of tools are available. Context7 looks up current documentation for libraries and frameworks; use it when you are unsure how a library behaves in the version this project uses. Playwright drives a browser inside this sandbox; when a task changes what a user sees or does in the web app, start the app here and check the change in the browser at its local address. The browser cannot open sites on the internet.
+The sandbox has no internet access and no package registry. The project's dependencies are already installed. If the task cannot be done without a new dependency, stop and explain that instead of working around it.{tools}
 
 Make your changes directly in /workspace and run the project's tests before you finish. Do not commit, push or open a pull request: when you finish, the platform collects your changes and opens a draft pull request for a human to review. A git repository exists here only so you can inspect your own changes with `git status` and `git diff`.
 
@@ -88,13 +106,13 @@ def make_baseline_commit() -> None:
 async def run(config: dict, request: str) -> dict:
     options = ClaudeAgentOptions(
         cwd=str(WORKSPACE),
-        system_prompt={"type": "preset", "preset": "claude_code", "append": INSTRUCTIONS},
+        system_prompt={"type": "preset", "preset": "claude_code", "append": instructions()},
         setting_sources=["project"],  # the repository's own CLAUDE.md
         model=config["model"],
         max_turns=config["max_turns"],
         permission_mode="dontAsk",
         tools=TOOLS,
-        allowed_tools=TOOLS + MCP_TOOLS,
+        allowed_tools=TOOLS + [f"mcp__{name}__*" for name in enabled_tools()],
         mcp_servers=mcp_servers(),
         disallowed_tools=["WebSearch", "WebFetch"],
         stderr=lambda line: print(line, file=sys.stderr, flush=True),

@@ -39,6 +39,12 @@ def pack_files(files: dict[str, bytes]) -> bytes:
     """Tar a few in-memory files for a sandbox."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for folder in sorted({str(PurePosixPath(name).parent) for name in files} - {"."}):
+            directory = tarfile.TarInfo(folder)
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            directory.uid = directory.gid = SANDBOX_UID
+            tar.addfile(directory)
         for name, content in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)

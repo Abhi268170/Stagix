@@ -5,6 +5,7 @@ override the files. Each process loads only the secrets it needs: the gateways
 never see the database password, and the orchestrator never sees the model key.
 """
 import os
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,15 +42,12 @@ class Settings(BaseSettings):
     # The GitHub App that clones repos and opens draft pull requests.
     github_app_id: str | None = None
     github_app_private_key_path: Path = CONFIG_DIR / "github-app.pem"
-    # Sign-in for the web UI uses the same GitHub App.
-    github_client_id: str | None = None
-    github_client_secret: str | None = None
     # Signs the browser session cookie.
     stagix_session_secret: str
-    # Where engineers open the web UI. GitHub sends them back to <public_url>/auth/github/callback.
+    # Where people open the web UI. Invite links start with this.
     public_url: str = "http://localhost:8700"
 
-    # Phase 0 scope: one repo, two tasks at once. Each allowed repo has its own sandbox image.
+    # Used only for tasks from before projects existed. Repos and their images now belong to projects.
     sandbox_images: dict[str, str] = {
         "Abhi268170/Qualys-WAS-Report-Converter": "stagix-sandbox:qualys-was-report-converter",
     }
@@ -72,6 +70,9 @@ class Settings(BaseSettings):
     task_max_seconds: int = 30 * 60
     # All tokens the model processes for the task: input, output, cache writes and cache reads.
     task_max_tokens: int = 5_000_000
+    # The most money one task may set aside, and the least that must be left for a task to start.
+    task_max_cost_usd: Decimal = Decimal("2.00")
+    task_min_cost_usd: Decimal = Decimal("0.05")
 
     @property
     def allowed_repos(self) -> list[str]:

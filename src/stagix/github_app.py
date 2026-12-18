@@ -75,16 +75,6 @@ class GitHubApp:
             granted.raise_for_status()
         return granted.json()["token"]
 
-    async def can_write(self, repo: str, login: str) -> bool:
-        """Whether this GitHub user may push to the repo. Checked for every task they submit."""
-        token = await self._installation_token(repo, {"metadata": "read"})
-        async with self._client(token) as client:
-            response = await client.get(f"/repos/{repo}/collaborators/{login}/permission")
-        if response.status_code == 404:
-            return False
-        response.raise_for_status()
-        return response.json().get("permission") in ("admin", "write")
-
     async def issue_text(self, repo: str, number: int) -> str:
         """An issue as a task request: its title as a heading, then its body."""
         token = await self._installation_token(repo, {"issues": "read"})

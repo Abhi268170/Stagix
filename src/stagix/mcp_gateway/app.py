@@ -130,6 +130,9 @@ def create_app(
         server: MCPServer | None = servers.get(name)
         if server is None:
             return denied(404, "No such tool server.")
+        if claims.tool_servers is not None and name not in claims.tool_servers:
+            log.warning("task %s asked for tool server %s, which is switched off for it", claims.task_id, name)
+            return denied(403, "This tool server is not switched on for this task.")
 
         ledger: Ledger = app.state.ledger
         try:

@@ -76,3 +76,25 @@ def test_haiku_costs_more_for_a_long_prompt():
 
     assert cost_usd("claude-haiku-5-5", short) == Decimal("0.010500")
     assert cost_usd("claude-haiku-5-5", long) == Decimal("0.052501")
+
+
+def test_token_carries_the_money_cap_and_what_the_task_may_use():
+    private, public = keypair()
+    token = issue_task_token(
+        uuid.uuid4(), max_tokens=10, ttl_seconds=60, private_key=private,
+        max_cost_usd=Decimal("1.2500"), models=["claude-opus-5-5"], tool_servers=[],
+    )  # fmt: skip
+
+    claims = verify_task_token(token, public_key=public)
+
+    assert claims.max_cost_usd == Decimal("1.25")
+    assert claims.models == {"claude-opus-5-5"}
+    assert claims.tool_servers == frozenset()
+
+
+def test_a_token_without_those_claims_has_no_such_restriction():
+    private, public = keypair()
+
+    claims = verify_task_token(issue_task_token(uuid.uuid4(), max_tokens=10, ttl_seconds=60, private_key=private), public_key=public)
+
+    assert (claims.max_cost_usd, claims.models, claims.tool_servers) == (None, None, None)

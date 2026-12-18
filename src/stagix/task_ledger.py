@@ -36,6 +36,7 @@ class OrchestratorUnavailable(Exception):
 class TaskState:
     active: bool
     tokens_used: int
+    cost_used: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,9 @@ class HttpOrchestratorLink:
         response = await self._client.get(f"/internal/tasks/{task_id}/gateway-state")
         response.raise_for_status()
         body = response.json()
-        return TaskState(active=bool(body["active"]), tokens_used=int(body["tokens_used"]))
+        return TaskState(
+            active=bool(body["active"]), tokens_used=int(body["tokens_used"]), cost_used=Decimal(str(body.get("cost_used", 0)))
+        )
 
     async def report_usage(self, report: UsageReport) -> None:
         u = report.usage
@@ -119,6 +122,7 @@ class _Entry:
     active: bool
     tokens_used: int
     checked_at: float
+    cost_used: Decimal = Decimal(0)
     revoked: bool = False  # set by the orchestrator when the task ends; never checked again
 
 
@@ -138,11 +142,14 @@ class Ledger:
             except Exception as exc:
                 raise OrchestratorUnavailable(str(exc)) from exc
             used = max(state.tokens_used, entry.tokens_used if entry else 0)
-            entry = _Entry(active=state.active, tokens_used=used, checked_at=time.monotonic())
+            cost = max(state.cost_used, entry.cost_used if entry else Decimal(0))
+            entry = _Entry(active=state.active, tokens_used=used, checked_at=time.monotonic(), cost_used=cost)
             self._entries[claims.task_id] = entry
         if not entry.active:
             raise TaskNotActive
         if entry.tokens_used >= claims.max_tokens:
+            raise BudgetExhausted
+        if claims.max_cost_usd is not None and entry.cost_used >= claims.max_cost_usd:
             raise BudgetExhausted
 
     def _is_stale(self, entry: _Entry) -> bool:
@@ -157,6 +164,7 @@ class Ledger:
         entry = self._entries.get(report.task_id)
         if entry is not None:
             entry.tokens_used += report.usage.total_tokens
+            entry.cost_used += report.cost_usd
         self._in_background(report.task_id, "usage", lambda: self._link.report_usage(report))
 
     def record_tool_call(self, report: ToolCallReport) -> None:

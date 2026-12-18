@@ -6,6 +6,7 @@ import os
 import shutil
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from sqlalchemy import func, select
 from stagix.config import Settings
 from stagix.db import get_sessionmaker
 from stagix.github_app import BotIdentity, GitHubApp
-from stagix.models import Task, TaskStatus, UsageEvent
+from stagix.models import ProjectRepo, Task, TaskStatus, UsageEvent
 from stagix.orchestrator.pull_request import (
     branch_name,
     clean_summary,
@@ -40,6 +41,10 @@ GIT_ENV = {
 GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never"]
 
 
+# Tool servers that sit behind the MCP gateway. The others run inside the sandbox.
+GATEWAY_TOOL_SERVERS = ("context7",)
+
+
 @dataclass(frozen=True)
 class Outcome:
     status: TaskStatus
@@ -48,10 +53,20 @@ class Outcome:
     pr_url: str | None = None
 
 
-def decide_outcome(result: dict | None, *, timed_out: bool, tokens_used: int, max_tokens: int) -> Outcome:
+def decide_outcome(
+    result: dict | None,
+    *,
+    timed_out: bool,
+    tokens_used: int,
+    max_tokens: int,
+    cost_used: Decimal = Decimal(0),
+    max_cost: Decimal | None = None,
+) -> Outcome:
     """Turn what happened in the sandbox into the task's final status."""
     if timed_out:
         return Outcome(TaskStatus.LIMIT_EXCEEDED, "Stopped at the time limit.")
+    if max_cost is not None and cost_used >= max_cost:
+        return Outcome(TaskStatus.LIMIT_EXCEEDED, "Stopped at its spending limit.")
     if tokens_used >= max_tokens:
         return Outcome(TaskStatus.LIMIT_EXCEEDED, "Stopped at the token budget.")
     if result is None:
@@ -126,12 +141,20 @@ def task_dir(settings: Settings, task_id: uuid.UUID) -> Path:
     return settings.data_dir / "tasks" / str(task_id)
 
 
-async def _tokens_used(task_id: uuid.UUID) -> int:
+async def _usage(task_id: uuid.UUID) -> tuple[int, Decimal]:
+    """Tokens and money the task has used so far."""
     total = (
         UsageEvent.input_tokens + UsageEvent.output_tokens + UsageEvent.cache_read_tokens + UsageEvent.cache_write_tokens
     )
     async with get_sessionmaker()() as session:
-        return int(await session.scalar(select(func.coalesce(func.sum(total), 0)).where(UsageEvent.task_id == task_id)))
+        tokens, cost = (
+            await session.execute(
+                select(func.coalesce(func.sum(total), 0), func.coalesce(func.sum(UsageEvent.cost_usd), 0)).where(
+                    UsageEvent.task_id == task_id
+                )
+            )
+        ).one()
+    return int(tokens), Decimal(cost)
 
 
 async def _revoke_token(settings: Settings, task_id: uuid.UUID) -> None:
@@ -153,27 +176,37 @@ async def run_task(settings: Settings, task_id: uuid.UUID) -> None:
     """Run a task that is already marked as running. Always destroys the sandbox and ends the task."""
     async with get_sessionmaker()() as session:
         task = await session.get(Task, task_id)
+        repo = await session.scalar(select(ProjectRepo).where(ProjectRepo.full_name == task.repo)) if task.project_id else None
     work = task_dir(settings, task_id)
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    work.mkdir(parents=True, exist_ok=True)
+    for leftover in ("checkout", "tree", "out"):
+        shutil.rmtree(work / leftover, ignore_errors=True)
     model = task.model or settings.default_model
+    in_project = task.project_id is not None
+    # A project task may use only the model and tools chosen for it, and only the money set aside for it.
+    tools = list(task.tools or []) if in_project else ["context7", "playwright"]
     task_token = issue_task_token(
         task_id,
         max_tokens=task.max_tokens,
         ttl_seconds=task.max_seconds + 300,
         private_key=settings.task_token_private_key_path.read_text(),
+        max_cost_usd=task.reserved_usd if in_project else None,
+        models=[model] if in_project else None,
+        tool_servers=[t for t in tools if t in GATEWAY_TOOL_SERVERS] if in_project else None,
     )
     sandbox = DockerSandbox(
         task_id,
-        settings.sandbox_images[task.repo],
+        repo.sandbox_image if repo else settings.sandbox_images[task.repo],
         {
             "ANTHROPIC_BASE_URL": settings.sandbox_llm_gateway_url,
             "ANTHROPIC_AUTH_TOKEN": task_token,
             "STAGIX_MCP_GATEWAY_URL": settings.sandbox_mcp_gateway_url,
+            "STAGIX_TOOLS": ",".join(tools),
             "ANTHROPIC_MODEL": model,
-            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
-            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5",
+            # Every model role is pinned to the task's one model, so the agent never asks for another.
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
             "CLAUDE_CODE_SUBAGENT_MODEL": model,
         },
     )
@@ -192,9 +225,10 @@ async def run_task(settings: Settings, task_id: uuid.UUID) -> None:
         await sandbox.start()
         await sandbox.copy_in(pack_dir(checkout), "/workspace")
         config = {"model": model, "max_turns": task.max_turns}
-        await sandbox.copy_in(
-            pack_files({"request.md": task.request.encode(), "config.json": json.dumps(config).encode()}), "/task"
-        )
+        files = {"request.md": task.request.encode(), "config.json": json.dumps(config).encode()}
+        if task.document_name and (work / "input" / task.document_name).is_file():
+            files[f"input/{task.document_name}"] = (work / "input" / task.document_name).read_bytes()
+        await sandbox.copy_in(pack_files(files), "/task")
 
         exit_code, output = await sandbox.run_harness(timeout=task.max_seconds)
         (work / "harness.log").write_bytes(output)
@@ -209,8 +243,14 @@ async def run_task(settings: Settings, task_id: uuid.UUID) -> None:
             result, diff = None, b""
         git_dir, tree = _git_dirs(checkout, work)
 
+        tokens_used, cost_used = await _usage(task_id)
         outcome = decide_outcome(
-            result, timed_out=exit_code is None, tokens_used=await _tokens_used(task_id), max_tokens=task.max_tokens
+            result,
+            timed_out=exit_code is None,
+            tokens_used=tokens_used,
+            max_tokens=task.max_tokens,
+            cost_used=cost_used,
+            max_cost=task.reserved_usd if in_project else None,
         )
         if outcome.status == TaskStatus.SUCCEEDED and diff.strip():
             summary = result.get("summary")

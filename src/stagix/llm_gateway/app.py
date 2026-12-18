@@ -118,7 +118,7 @@ def create_app(
         except TaskNotActive:
             return error(401, "authentication_error", "The task for this token has ended.")
         except BudgetExhausted:
-            return error(403, "permission_error", "The token budget for this task is used up.")
+            return error(403, "permission_error", "The budget for this task is used up.")
         except OrchestratorUnavailable:
             log.error("orchestrator unavailable; refusing request for task %s", claims.task_id)
             return error(503, "api_error", "The gateway cannot confirm the task right now.")
@@ -139,6 +139,9 @@ def create_app(
             if not isinstance(requested_model, str) or not is_known_model(requested_model):
                 allowed = ", ".join(sorted(PRICES))
                 return error(400, "invalid_request_error", f"Model not available here. Available: {allowed}.")
+            if claims.models is not None and requested_model not in claims.models:
+                allowed = ", ".join(sorted(claims.models))
+                return error(403, "permission_error", f"This task may not use that model. Allowed: {allowed}.")
 
         headers = {name: request.headers[name] for name in FORWARDED_REQUEST_HEADERS if name in request.headers}
         headers["x-api-key"] = settings.anthropic_api_key
