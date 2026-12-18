@@ -10,11 +10,12 @@
 #     -f images/qualys-was-report-converter/Dockerfile \
 #     --build-context harness=images/harness <path-to-repo-checkout>
 
-FROM node:22-bookworm-slim AS node
+# Base images are pinned by digest; change the tag and digest together.
+FROM node:22-trixie-slim@sha256:8aab0e10f343ab58893adc2250a47ec2bd1d3bf0d255e2d971a3045abbaea4e1 AS node
 
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
-ARG PLAYWRIGHT_MCP_VERSION=0.0.86
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -26,7 +27,9 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
+# The upgrade picks up fixes Debian has published since the base image was built.
 RUN apt-get update && \
+    apt-get upgrade -y && \
     apt-get install -y --no-install-recommends git ripgrep ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
@@ -37,13 +40,22 @@ RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} && \
     npm cache clean --force && \
     rm -rf /var/lib/apt/lists/* /root/.npm
 
+# npm and corepack were needed only for the install above. This repo is Python,
+# so nothing at run time uses them, and npm's own bundled packages carry known
+# vulnerabilities. The Playwright MCP server runs on node alone.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx
+
 # The repo's own dependencies and test tools.
 COPY requirements.txt requirements-dev.txt /tmp/deps/
-RUN pip install --no-cache-dir -r /tmp/deps/requirements-dev.txt && rm -rf /tmp/deps
+RUN pip install --no-cache-dir --upgrade pip setuptools && \
+    pip install --no-cache-dir -r /tmp/deps/requirements-dev.txt && rm -rf /tmp/deps
 
 # Agent harness, in its own environment so it cannot clash with the repo's packages.
-ARG CLAUDE_AGENT_SDK_VERSION=0.2.190
+ARG CLAUDE_AGENT_SDK_VERSION=0.2.199
 RUN python -m venv /opt/stagix/venv && \
+    /opt/stagix/venv/bin/pip install --no-cache-dir --upgrade pip && \
+    /opt/stagix/venv/bin/pip uninstall -y setuptools && \
     /opt/stagix/venv/bin/pip install --no-cache-dir claude-agent-sdk==${CLAUDE_AGENT_SDK_VERSION}
 COPY --from=harness run_task.py /opt/stagix/run_task.py
 

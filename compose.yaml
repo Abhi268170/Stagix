@@ -6,7 +6,8 @@ name: stagix
 
 services:
   postgres:
-    image: postgres:17
+    # Pinned by digest. A newer 17.x minor is a drop-in change for the same data volume.
+    image: postgres:17.12-trixie@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     env_file: ${HOME}/.config/stagix/postgres.env
     ports:
       - "127.0.0.1:54329:5432"   # localhost only; used by tests and migrations run from the host
